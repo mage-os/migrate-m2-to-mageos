@@ -178,7 +178,7 @@ echo ""
 # composer config repositories.mage-os composer https://repo.mage-os.org/ --no-interaction
 # composer config repositories.mage-os composer https://repo.mage-os.org/ --no-interaction
 # composer require allure-framework/allure-phpunit:* magento/magento2-functional-testing-framework:* phpstan/phpstan:* phpunit/phpunit:* sebastian/phpcpd:* --dev --no-update --no-interaction
-# composer remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin --no-update --no-interaction
+# composer remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin magento/composer --no-update --no-interaction
 # composer update --no-plugins --with-all-dependencies --no-interaction
 #
 #########################################################################################################
@@ -392,10 +392,15 @@ fi
 # Remove the Magento metapackage and its audit/root-update plugins from composer.json (staged, no install).
 # NOTE: unlike the upstream script we do NOT pre-require mage-os/product-community-edition here —
 # `require-commerce` below is what adds it, so the plugin can compute the root delta first.
+# magento/composer is included because the Magento project template requires it directly. Left in place
+# it stays silently satisfied through the mage-os/composer replace, but as a root requirement it pins
+# mage-os/composer in the lock file, so the next core release fails under a conservative partial update
+# (composer update mage-os/product-community-edition --with-dependencies, as Renovate/Dependabot run it).
 PACKAGES_TO_REMOVE=(
     "magento/product-community-edition"
     "magento/composer-dependency-version-audit-plugin"
     "magento/composer-root-update-plugin"
+    "magento/composer"
 )
 PACKAGES_NEED_REMOVAL=false
 for pkg in "${PACKAGES_TO_REMOVE[@]}"; do
@@ -407,9 +412,30 @@ done
 
 if [ "$PACKAGES_NEED_REMOVAL" = true ]; then
     echo "Removing Magento packages (staged, --no-update)"
-    $COMPOSER_CMD remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin --no-update --no-interaction
+    $COMPOSER_CMD remove "${PACKAGES_TO_REMOVE[@]}" --no-update --no-interaction
 else
     echo "Magento packages already removed, skipping"
+fi
+
+# Any other magento/* root requirement creates the same trap: it stays satisfied through the mage-os/*
+# replace, but pins the replacing package in the lock file so future partial core updates fail.
+REMAINING_MAGENTO_PACKAGES=$($PHP_CMD -r '
+    $composer = json_decode(file_get_contents("composer.json"), true);
+    if (!is_array($composer)) {
+        exit(0);
+    }
+    foreach (array_keys($composer["require"] ?? []) as $package) {
+        if (strpos($package, "magento/") === 0) {
+            echo $package . "\n";
+        }
+    }
+')
+if [ -n "$REMAINING_MAGENTO_PACKAGES" ]; then
+    echo -e "${YELLOW}Warning: composer.json still requires the following magento/* packages:${NC}"
+    echo -e "${YELLOW}${REMAINING_MAGENTO_PACKAGES}${NC}"
+    echo -e "${YELLOW}After migration these are only satisfied through the mage-os/* replace entries,${NC}"
+    echo -e "${YELLOW}which pins the replacing packages and can break future partial core updates.${NC}"
+    echo -e "${YELLOW}Consider removing them: composer remove <package> --no-update${NC}"
 fi
 
 TARGET_VERSION="3.4.0"
