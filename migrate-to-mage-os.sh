@@ -438,7 +438,7 @@ if [ -n "$REMAINING_MAGENTO_PACKAGES" ]; then
     echo -e "${YELLOW}Consider removing them: composer remove <package> --no-update${NC}"
 fi
 
-TARGET_VERSION="3.4.0"
+TARGET_VERSION="4.1.0"
 # Base = the last Mage-OS release before the 3.x line. Its project skeleton lacks the "MageOS\Installer\"
 # psr-4 entry (added in the 3.x line), so the 2.3.0 -> 3.1.0 delta is exactly what needs merging.
 # We supply it explicitly because the lock still references magento/* — which the plugin cannot use as
