@@ -417,27 +417,6 @@ else
     echo "Magento packages already removed, skipping"
 fi
 
-# Any other magento/* root requirement creates the same trap: it stays satisfied through the mage-os/*
-# replace, but pins the replacing package in the lock file so future partial core updates fail.
-REMAINING_MAGENTO_PACKAGES=$($PHP_CMD -r '
-    $composer = json_decode(file_get_contents("composer.json"), true);
-    if (!is_array($composer)) {
-        exit(0);
-    }
-    foreach (array_keys($composer["require"] ?? []) as $package) {
-        if (strpos($package, "magento/") === 0) {
-            echo $package . "\n";
-        }
-    }
-')
-if [ -n "$REMAINING_MAGENTO_PACKAGES" ]; then
-    echo -e "${YELLOW}Warning: composer.json still requires the following magento/* packages:${NC}"
-    echo -e "${YELLOW}${REMAINING_MAGENTO_PACKAGES}${NC}"
-    echo -e "${YELLOW}After migration these are only satisfied through the mage-os/* replace entries,${NC}"
-    echo -e "${YELLOW}which pins the replacing packages and can break future partial core updates.${NC}"
-    echo -e "${YELLOW}Consider removing them: composer remove <package> --no-update${NC}"
-fi
-
 TARGET_VERSION="4.2.0"
 # Base = the last Mage-OS release before the 3.x line. Its project skeleton lacks the "MageOS\Installer\"
 # psr-4 entry (added in the 3.x line), so the 2.3.0 -> 3.1.0 delta is exactly what needs merging.
@@ -566,6 +545,45 @@ $COMPOSER_CMD show mage-os/product-community-edition
 echo ""
 echo -e "${GREEN}Mage-OS installation verified successfully${NC}"
 echo ""
+
+# Any other root requirement that is only satisfied through a locked mage-os/* package's "replace" entry
+# creates the same trap as magento/composer: it pins the replacing package, so future partial core updates
+# fail. This runs against the final lock file, so packages that are still installed under their own name
+# (e.g. magento/payment-services, which Mage-OS does not replace) are not reported.
+REPLACED_ROOT_REQUIREMENTS=$($PHP_CMD -r '
+    if (!file_exists("composer.json") || !file_exists("composer.lock")) {
+        exit(0);
+    }
+    $composer = json_decode(file_get_contents("composer.json"), true);
+    $lock = json_decode(file_get_contents("composer.lock"), true);
+    if (!is_array($composer) || !is_array($lock)) {
+        exit(0);
+    }
+    $lockedPackages = array_merge($lock["packages"] ?? [], $lock["packages-dev"] ?? []);
+    $lockedNames = array_map(fn ($package) => strtolower($package["name"]), $lockedPackages);
+    $replacedBy = [];
+    foreach ($lockedPackages as $package) {
+        if (strpos($package["name"], "mage-os/") !== 0) {
+            continue;
+        }
+        foreach (array_keys($package["replace"] ?? []) as $replaced) {
+            $replacedBy[strtolower($replaced)] = $package["name"];
+        }
+    }
+    foreach (array_keys($composer["require"] ?? []) as $requirement) {
+        $name = strtolower($requirement);
+        if (isset($replacedBy[$name]) && !in_array($name, $lockedNames, true)) {
+            echo "  " . $requirement . " (replaced by " . $replacedBy[$name] . ")\n";
+        }
+    }
+')
+if [ -n "$REPLACED_ROOT_REQUIREMENTS" ]; then
+    echo -e "${YELLOW}Warning: composer.json requires packages that are only satisfied through a Mage-OS replace:${NC}"
+    echo -e "${YELLOW}${REPLACED_ROOT_REQUIREMENTS}${NC}"
+    echo -e "${YELLOW}These pin the replacing mage-os/* packages and can break future partial core updates.${NC}"
+    echo -e "${YELLOW}Consider removing them: composer remove <package> --no-update${NC}"
+    echo ""
+fi
 
 # Clean up caches and generated files
 echo "Cleaning up caches and generated files..."
