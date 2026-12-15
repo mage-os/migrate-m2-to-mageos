@@ -178,7 +178,7 @@ echo ""
 # composer config repositories.mage-os composer https://repo.mage-os.org/ --no-interaction
 # composer config repositories.mage-os composer https://repo.mage-os.org/ --no-interaction
 # composer require allure-framework/allure-phpunit:* magento/magento2-functional-testing-framework:* phpstan/phpstan:* phpunit/phpunit:* sebastian/phpcpd:* --dev --no-update --no-interaction
-# composer remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin --no-update --no-interaction
+# composer remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin magento/composer --no-update --no-interaction
 # composer update --no-plugins --with-all-dependencies --no-interaction
 #
 #########################################################################################################
@@ -392,10 +392,15 @@ fi
 # Remove the Magento metapackage and its audit/root-update plugins from composer.json (staged, no install).
 # NOTE: unlike the upstream script we do NOT pre-require mage-os/product-community-edition here —
 # `require-commerce` below is what adds it, so the plugin can compute the root delta first.
+# magento/composer is included because the Magento project template requires it directly. Left in place
+# it stays silently satisfied through the mage-os/composer replace, but as a root requirement it pins
+# mage-os/composer in the lock file, so the next core release fails under a conservative partial update
+# (composer update mage-os/product-community-edition --with-dependencies, as Renovate/Dependabot run it).
 PACKAGES_TO_REMOVE=(
     "magento/product-community-edition"
     "magento/composer-dependency-version-audit-plugin"
     "magento/composer-root-update-plugin"
+    "magento/composer"
 )
 PACKAGES_NEED_REMOVAL=false
 for pkg in "${PACKAGES_TO_REMOVE[@]}"; do
@@ -407,7 +412,7 @@ done
 
 if [ "$PACKAGES_NEED_REMOVAL" = true ]; then
     echo "Removing Magento packages (staged, --no-update)"
-    $COMPOSER_CMD remove magento/product-community-edition magento/composer-dependency-version-audit-plugin magento/composer-root-update-plugin --no-update --no-interaction
+    $COMPOSER_CMD remove "${PACKAGES_TO_REMOVE[@]}" --no-update --no-interaction
 else
     echo "Magento packages already removed, skipping"
 fi
@@ -540,6 +545,45 @@ $COMPOSER_CMD show mage-os/product-community-edition
 echo ""
 echo -e "${GREEN}Mage-OS installation verified successfully${NC}"
 echo ""
+
+# Any other root requirement that is only satisfied through a locked mage-os/* package's "replace" entry
+# creates the same trap as magento/composer: it pins the replacing package, so future partial core updates
+# fail. This runs against the final lock file, so packages that are still installed under their own name
+# (e.g. magento/payment-services, which Mage-OS does not replace) are not reported.
+REPLACED_ROOT_REQUIREMENTS=$($PHP_CMD -r '
+    if (!file_exists("composer.json") || !file_exists("composer.lock")) {
+        exit(0);
+    }
+    $composer = json_decode(file_get_contents("composer.json"), true);
+    $lock = json_decode(file_get_contents("composer.lock"), true);
+    if (!is_array($composer) || !is_array($lock)) {
+        exit(0);
+    }
+    $lockedPackages = array_merge($lock["packages"] ?? [], $lock["packages-dev"] ?? []);
+    $lockedNames = array_map(fn ($package) => strtolower($package["name"]), $lockedPackages);
+    $replacedBy = [];
+    foreach ($lockedPackages as $package) {
+        if (strpos($package["name"], "mage-os/") !== 0) {
+            continue;
+        }
+        foreach (array_keys($package["replace"] ?? []) as $replaced) {
+            $replacedBy[strtolower($replaced)] = $package["name"];
+        }
+    }
+    foreach (array_keys($composer["require"] ?? []) as $requirement) {
+        $name = strtolower($requirement);
+        if (isset($replacedBy[$name]) && !in_array($name, $lockedNames, true)) {
+            echo "  " . $requirement . " (replaced by " . $replacedBy[$name] . ")\n";
+        }
+    }
+')
+if [ -n "$REPLACED_ROOT_REQUIREMENTS" ]; then
+    echo -e "${YELLOW}Warning: composer.json requires packages that are only satisfied through a Mage-OS replace:${NC}"
+    echo -e "${YELLOW}${REPLACED_ROOT_REQUIREMENTS}${NC}"
+    echo -e "${YELLOW}These pin the replacing mage-os/* packages and can break future partial core updates.${NC}"
+    echo -e "${YELLOW}Consider removing them: composer remove <package> --no-update${NC}"
+    echo ""
+fi
 
 # Clean up caches and generated files
 echo "Cleaning up caches and generated files..."
